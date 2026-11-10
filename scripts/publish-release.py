@@ -11,14 +11,8 @@ import subprocess
 import sys
 import tempfile
 import tarfile
-from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
-BUILD_NAME = r"emacs-[0-9]+(?:\.[0-9]+)+(?:-rc[0-9]+)?-(?:stable|pretest)-windows-arm64"
-
-
-class BuildArtifactsUnavailable(ValueError):
-    pass
 
 
 def gh(*args):
@@ -33,64 +27,6 @@ def release(tag):
             return None
         raise RuntimeError(result.stderr)
     return json.loads(result.stdout)
-
-
-def latest_build():
-    repository = os.environ["GH_REPO"]
-    query = urlencode({"branch": os.environ["DEFAULT_BRANCH"], "status": "success", "per_page": 100})
-    pages = json.loads(gh("api", "--paginate", "--slurp",
-                          f"repos/{repository}/actions/workflows/build.yml/runs?{query}"))
-    runs = [run for page in pages for run in page["workflow_runs"]]
-    for run in sorted(runs, key=lambda item: item["run_number"], reverse=True):
-        if run.get("event") not in {"schedule", "workflow_dispatch"}:
-            continue
-        try:
-            return select_build(str(run["id"]))
-        except BuildArtifactsUnavailable:
-            continue
-    raise ValueError("No successful default-branch Build has complete, unexpired artifacts. Run Build first.")
-
-
-def select_build(run_id):
-    """Select complete artifacts from a successful default-branch Build run."""
-    run_id = run_id.strip()
-    if not run_id:
-        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
-            raise ValueError("Automatic releases require the triggering Build run ID")
-        return latest_build()
-    if not re.fullmatch(r"[1-9][0-9]*", run_id):
-        raise ValueError("Enter the numeric Build run ID from its Actions URL")
-    repository = os.environ["GH_REPO"]
-    run = json.loads(gh("api", f"repos/{repository}/actions/runs/{run_id}"))
-    if (run.get("path", "").split("@", 1)[0] != ".github/workflows/build.yml" or
-            (run.get("head_repository") or {}).get("full_name") != repository or
-            run.get("head_branch") != os.environ["DEFAULT_BRANCH"] or
-            run.get("event") not in {"schedule", "workflow_dispatch"}):
-        raise ValueError("Select a Build run from this repository's default branch")
-    if run.get("status") != "completed" or run.get("conclusion") != "success":
-        raise ValueError("The selected Build run must have completed successfully")
-    commit = run.get("head_sha", "")
-    if len(commit) not in (40, 64) or not re.fullmatch(r"[0-9a-f]+", commit):
-        raise ValueError("The selected Build run has no valid source commit")
-    automatic = os.environ.get("GITHUB_EVENT_NAME") == "workflow_run"
-    if automatic and run["event"] != "schedule":
-        raise ValueError("Only scheduled builds publish automatically")
-    pages = json.loads(gh("api", "--paginate", "--slurp",
-                          f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"))
-    artifacts = {}
-    for page in pages:
-        for artifact in page["artifacts"]:
-            name = artifact["name"]
-            if name in artifacts:
-                raise ValueError(f"Duplicate build artifact: {name}")
-            artifacts[name] = artifact
-    names = {name for name in artifacts if re.fullmatch(BUILD_NAME, name)}
-    if not names and (not automatic or artifacts):
-        raise BuildArtifactsUnavailable("No application artifacts remain for this Build run; run Build again")
-    for name in names:
-        if artifacts[name].get("expired", False):
-            raise BuildArtifactsUnavailable(f"Expired artifact: {name}. Run Build again.")
-    return {"run_id": run_id, "commit": commit, "publish": str(bool(names)).lower()}
 
 
 def digest(path):
@@ -136,7 +72,7 @@ def check_tag(tag, commit):
 
 
 def publish(artifacts):
-    commit = os.environ.get("RELEASE_COMMIT") or os.environ["GITHUB_SHA"]
+    commit = os.environ["GITHUB_SHA"]
     artifacts = Path(artifacts)
     bundles = sorted(artifacts.glob("emacs-*-windows-arm64"))
     # download-artifact v7 extracts a single match directly into its output path.
@@ -212,12 +148,4 @@ def publish(artifacts):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifacts", nargs="?", default="artifacts")
-    parser.add_argument("--build-run", help="Select a successful Build run; an empty value selects the latest")
-    args = parser.parse_args()
-    if args.build_run is not None:
-        selected = select_build(args.build_run)
-        print(f"Selected Build run {selected['run_id']} at {selected['commit']}")
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            stream.write("".join(f"{key}={value}\n" for key, value in selected.items()))
-    else:
-        publish(args.artifacts)
+    publish(parser.parse_args().artifacts)

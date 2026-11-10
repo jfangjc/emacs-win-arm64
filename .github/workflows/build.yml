@@ -21,6 +21,9 @@ concurrency:
 jobs:
     resolve:
         runs-on: ubuntu-26.04
+        permissions:
+            actions: read
+            contents: read
         outputs:
             matrix: ${{ steps.resolve.outputs.matrix }}
             build_needed: ${{ steps.resolve.outputs.build_needed }}
@@ -34,6 +37,7 @@ jobs:
               run: python3 scripts/resolve.py
 
     build:
+        # scripts/resolve.py matches failed jobs by this name.
         name: Build ${{ matrix.channel }} ${{ matrix.version }}
         needs: resolve
         if: needs.resolve.outputs.build_needed == 'true'
@@ -99,3 +103,25 @@ jobs:
                   if-no-files-found: error
                   retention-days: 30
                   compression-level: 0
+
+    release:
+        name: Publish release
+        needs: build
+        # Manual builds are for testing and are never published.
+        if: github.event_name == 'schedule' && needs.build.result == 'success'
+        runs-on: ubuntu-26.04
+        permissions:
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  persist-credentials: false
+            - uses: actions/download-artifact@v7
+              with:
+                  pattern: emacs-*-windows-arm64
+                  path: artifacts
+            - name: Publish verified release
+              run: python3 scripts/publish-release.py artifacts
