@@ -55,7 +55,7 @@ Public License, version 3 or later. See COPYING.
  typedef jmp_buf sigjmp_buf;
 -#ifdef MINGW_W64
 +#ifdef __aarch64__
-+#define sigsetjmp(j,m) __mingw_setjmp(j)
++#define sigsetjmp(j,m) _setjmpex(j, NULL)
 +#elif defined MINGW_W64
  /* Evidently, MinGW64's longjmp crashes when invoked from an exception
     handler, see https://sourceforge.net/p/mingw-w64/mailman/message/32421953/.
